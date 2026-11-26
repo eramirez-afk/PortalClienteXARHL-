@@ -46,7 +46,7 @@ main{max-width:1200px;margin:0 auto;padding:20px 24px 60px}
 .tab.on{background:var(--navy);color:#fff}
 .filters{display:flex;gap:8px;flex-wrap:wrap}
 select{font:inherit;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
 .kpi{background:var(--card);border-radius:14px;padding:16px 18px;box-shadow:var(--shadow)}
 .kpi .l{color:var(--muted);font-size:12px;font-weight:500}
 .kpi .v{font-size:clamp(17px,1.7vw,22px);font-weight:700;margin-top:6px;font-variant-numeric:tabular-nums;line-height:1.25}
@@ -154,6 +154,9 @@ tfoot td{font-weight:700;border-top:2px solid var(--line)}
       <div class="filters">
         <select id="fAnio" aria-label="Año"></select>
         <select id="fMes" aria-label="Mes"></select>
+        <span class="seg" style="align-self:center" title="Cómo mostrar las cifras">
+          <button data-esc="full">$ completo</button><button data-esc="k">En miles</button>
+        </span>
       </div>
     </div>
 
@@ -178,6 +181,7 @@ const PAL = ['#0b2545','#1f6feb','#3b8bd9','#12805c','#e0a030','#8e5bd8','#d9534
 const KEY = 'pc_xarhl_clave';
 const isDemo = new URLSearchParams(location.search).has('demo');
 let DATA = null, charts = {}, tab = 'resumen', monGraf = 'MXN', catSel = '', semestre = '';
+let escala = (() => { try { return localStorage.getItem('pc_escala') || 'k'; } catch(e){ return 'k'; } })();
 
 const $ = id => document.getElementById(id);
 const ss = {
@@ -189,8 +193,13 @@ const ss = {
 /* ---------- Carga de datos ---------- */
 async function cargar(clave){
   if (isDemo) return demoData();
+  if (!/^https:\/\/script\.google\.com\/.+\/exec/.test(API_URL))
+    throw new Error('Falta poner la URL del Apps Script (/exec) en API_URL dentro de index.html');
   const r = await fetch(API_URL, { method:'POST', body: JSON.stringify({ accion:'datos', clave }) });
-  const j = await r.json();
+  const txt = await r.text();
+  let j;
+  try { j = JSON.parse(txt); }
+  catch(e){ throw new Error('El Apps Script no respondió con datos. Revisa que la implementación tenga acceso "Cualquier usuario" y esté en una versión nueva.'); }
   if (!j.ok) throw new Error(j.error || 'Error');
   return j;
 }
@@ -220,6 +229,11 @@ function iniciar(){
   $('fAnio').innerHTML = '<option value="">Todos los años</option>' + anios.map(a => `<option ${a===hoy?'selected':''}>${a}</option>`).join('');
   $('fMes').innerHTML = '<option value="">Todo el año</option>' + MESES.map((m,i) => `<option value="${String(i+1).padStart(2,'0')}">${m}</option>`).join('');
   ['fAnio','fMes'].forEach(id => $(id).onchange = () => { catSel = ''; render(); });
+  document.querySelectorAll('[data-esc]').forEach(b => b.onclick = () => {
+    escala = b.dataset.esc;
+    try { localStorage.setItem('pc_escala', escala); } catch(e){}
+    render();
+  });
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => irA(b.dataset.t));
   render();
 }
@@ -239,7 +253,13 @@ const sumaM = (a, mon) => suma(a.filter(x => x.moneda === mon));
 const porMon = a => ({ MXN: sumaM(a, 'MXN'), USD: sumaM(a, 'USD') });
 const restaM = (a, b) => ({ MXN: a.MXN - b.MXN, USD: a.USD - b.USD });
 const hayUSD = () => [...DATA.ingresos, ...DATA.gastos].some(x => x.moneda === 'USD');
-const money = (n, mon = 'MXN') => (n < 0 ? '−' : '') + '$' + Math.abs(n).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + mon;
+/** Cifras completas ($1,234,567.89 MXN) o en miles ($1,234.6k MXN) según el botón */
+const money = (n, mon = 'MXN') => {
+  const a = Math.abs(n), s = n < 0 ? '−' : '';
+  if (escala === 'k' && a < 0.5) return '$0 ' + mon;
+  if (escala === 'k') return s + '$' + (a / 1000).toLocaleString('es-MX', { minimumFractionDigits: 0, maximumFractionDigits: 1 }) + 'k ' + mon;
+  return s + '$' + a.toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + mon;
+};
 /** Monto en MXN y, si hay, una segunda línea en USD */
 const mm = t => money(t.MXN, 'MXN') + (Math.abs(t.USD) > 0.004 ? `<span class="usd">${money(t.USD, 'USD')}</span>` : '');
 const signo = t => (t.MXN || t.USD) >= 0 ? 'pos' : 'neg';
@@ -296,6 +316,7 @@ function desglose(gastos){
 /* ---------- Render ---------- */
 function render(){
   $('updated').textContent = 'Actualizado: ' + new Date(DATA.actualizado).toLocaleString('es-MX', { dateStyle:'medium', timeStyle:'short' });
+  document.querySelectorAll('[data-esc]').forEach(b => b.classList.toggle('on', b.dataset.esc === escala));
   Object.values(charts).forEach(c => c.destroy()); charts = {};
   ({ resumen: vResumen, pagos: vPagos, gastos: vGastos, vuelos: vVuelos, margen: vMargen, reporte: vReporte })[tab](F());
   document.querySelectorAll('[data-mon]').forEach(b => b.onclick = () => { monGraf = b.dataset.mon; render(); });
